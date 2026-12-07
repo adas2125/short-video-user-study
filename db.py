@@ -65,7 +65,16 @@ CREATE TABLE IF NOT EXISTS events (
 )
 """
 
-SCHEMA_STATEMENTS = (session_cmd, trials_cmd, response_cmd, events_cmd,)
+topic_ratings_cmd = """
+CREATE TABLE IF NOT EXISTS topic_ratings (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL,
+    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    PRIMARY KEY (session_id, topic)
+)
+"""
+
+SCHEMA_STATEMENTS = (session_cmd, trials_cmd, response_cmd, events_cmd, topic_ratings_cmd)
 
 def get_db() -> psycopg.Connection[dict[str, Any]]:
     """Return one PostgreSQL connection for the current Flask request."""

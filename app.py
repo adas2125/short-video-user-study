@@ -19,6 +19,16 @@ from db import get_db, init_db, close_db
 BASE_DIR = Path(__file__).resolve().parent
 STIMULI_PATH = BASE_DIR / "stimuli_from_catalog.json"
 RQ2_STIMULI_PATH = BASE_DIR / "stimuli_from_rq2.json"
+TOPIC_LABELS = {
+    "animals_nature": "Animals and nature",
+    "diy_projects": "DIY projects",
+    "entertainment": "Entertainment",
+    "food_drink": "Food and drink",
+    "gaming": "Gaming",
+    "knowledge_tests": "Knowledge tests",
+    "sports_fitness": "Sports and fitness",
+    "transformations_mechanisms": "Transformations and mechanisms",
+}
 
 app = Flask(__name__)
 # Set STUDY_SECRET_KEY in Render before deploying.
@@ -164,7 +174,7 @@ def init_db_command() -> None:
 @app.get("/")
 def study() -> str:
     ensure_session()
-    return render_template("study.html")
+    return render_template("study.html", topic_labels=TOPIC_LABELS)
 
 @app.get("/api/trial/current")
 def get_current_trial():
@@ -172,7 +182,13 @@ def get_current_trial():
     # retrieve the current trial for the participant (e.g. the video they are currently on), if any
     trial = current_trial(participant_id)
     if trial is None:
-        return jsonify({"complete": True})
+        study_session = get_db().execute(
+            "SELECT completed_at FROM sessions WHERE id = %s", (participant_id,)
+        ).fetchone()
+        return jsonify({
+            "complete": True,
+            "survey_required": study_session["completed_at"] is None,
+        })
 
     probes = json.loads(trial["probe_plan_json"])
 
@@ -300,6 +316,47 @@ def advance_trial():
     db.commit()
     return jsonify({"ok": True})
 
+@app.post("/api/topic-ratings")
+def save_topic_ratings():
+    participant_id = session.get("participant_id")
+    if not participant_id:
+        abort(404)
+
+    db = get_db()
+    study_session = db.execute(
+        "SELECT current_position, trial_order_json FROM sessions WHERE id = %s",
+        (participant_id,),
+    ).fetchone()
+    if study_session is None:
+        abort(404)
+    if study_session["current_position"] < len(json.loads(study_session["trial_order_json"])):
+        return jsonify({"error": "Finish the videos before rating the topics."}), 409
+
+    ratings = request.get_json(silent=True)
+    if (
+        not isinstance(ratings, dict)
+        or ratings.keys() != TOPIC_LABELS.keys()
+        or any(type(rating) is not int or not 1 <= rating <= 5 for rating in ratings.values())
+    ):
+        return jsonify({"error": "Provide a rating from 1 to 5 for each topic."}), 400
+
+    for topic in TOPIC_LABELS:
+        db.execute(
+            """
+            INSERT INTO topic_ratings (session_id, topic, rating)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (session_id, topic) DO UPDATE SET rating = EXCLUDED.rating
+            """,
+            (participant_id, topic, ratings[topic]),
+        )
+    db.execute(
+        "UPDATE sessions SET completed_at = COALESCE(completed_at, %s) WHERE id = %s",
+        (utc_now(), participant_id),
+    )
+    db.commit()
+    return jsonify({"ok": True})
+
+
 @app.get("/admin/summary")
 def admin_summary():
     """Password-protected inspection endpoint for the study owner."""
@@ -377,10 +434,14 @@ def admin_summary():
         stimulus = video_orders[row["session_id"]][row["position"]]
         return stimulus.get("category") == "RQ2"
 
+    topic_ratings = get_db().execute(
+        "SELECT session_id, topic, rating FROM topic_ratings ORDER BY session_id, topic"
+    ).fetchall()
     return jsonify({
         "responses": [row for row in response_rows if not is_rq2_trial(row)],
         "voluntary_swipes": [row for row in voluntary_swipes if not is_rq2_trial(row)],
         "rq2_voluntary_swipes": [row for row in voluntary_swipes if is_rq2_trial(row)],
+        "topic_ratings": topic_ratings,
         "sessions": [
             {"session_id": session_id, "video_order": order}
             for session_id, order in video_orders.items()

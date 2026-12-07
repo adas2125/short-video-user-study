@@ -50,6 +50,25 @@
         </div>
       </section>
 
+      <form id="topic-survey" class="complete-card topic-survey" aria-labelledby="topic-survey-title" hidden>
+        <h1 id="topic-survey-title" tabindex="-1">Topic ratings</h1>
+        <p>How much do you like each of these topics in general?</p>
+        {% for topic, label in topic_labels.items() %}
+        <label>
+          {{ label }}
+          <select name="{{ topic }}" required>
+            <option value="">Select a rating</option>
+            <option value="1">1 – Strongly dislike</option>
+            <option value="2">2 – Dislike</option>
+            <option value="3">3 – Neutral</option>
+            <option value="4">4 – Like</option>
+            <option value="5">5 – Strongly like</option>
+          </select>
+        </label>
+        {% endfor %}
+        <button type="submit">Submit ratings</button>
+      </form>
+
       <section id="complete-card" class="complete-card" hidden>
         <p class="eyebrow">Complete</p>
         <h1>Thanks for participating.</h1>

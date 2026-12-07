@@ -8,6 +8,7 @@ const endOverlay = document.querySelector("#end-overlay");
 const freeSwipeControls = document.querySelector("#free-swipe-controls");
 const swipeButton = document.querySelector("#swipe-button");
 const completeCard = document.querySelector("#complete-card");
+const topicSurvey = document.querySelector("#topic-survey");
 const status = document.querySelector("#status");
 
 let trial;
@@ -93,7 +94,9 @@ async function loadTrial({ autoplay = false } = {}) {
     player.load();
     document.querySelector(".player-card").hidden = true;
     title.hidden = true;
-    completeCard.hidden = false;
+    topicSurvey.hidden = !payload.survey_required;
+    completeCard.hidden = payload.survey_required;
+    if (payload.survey_required) document.querySelector("#topic-survey-title").focus();
     status.textContent = "";
     return;
   }
@@ -373,6 +376,28 @@ document.querySelectorAll("[data-choice]").forEach((button) => {
 
 document.querySelector("#next-button").addEventListener("click", nextTrial);
 swipeButton.addEventListener("click", () => voluntarilySwipeToNext("next_button"));
+
+topicSurvey.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = topicSurvey.querySelector("button[type=submit]");
+  if (button.disabled) return;
+  const ratings = Object.fromEntries(
+    Array.from(new FormData(topicSurvey), ([topic, rating]) => [topic, Number(rating)])
+  );
+  button.disabled = true;
+  status.textContent = "Saving ratings…";
+  try {
+    await api("/api/topic-ratings", { method: "POST", body: JSON.stringify(ratings) });
+    topicSurvey.hidden = true;
+    completeCard.hidden = false;
+    status.textContent = "";
+  } catch (error) {
+    status.textContent = "Could not save your ratings. Please try again.";
+    console.warn("Could not save topic ratings", error);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // Check the MP4 position frequently enough to pause close to each planned probe.
 window.setInterval(checkProbe, 150);
