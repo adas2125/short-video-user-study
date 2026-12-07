@@ -4,7 +4,7 @@ This pilot measures when viewers continue or skip short videos, both at annotate
 
 ## Open the hosted pilot
 
-[Open the video study](https://short-video-user-study.onrender.com/) in a fresh incognito or private window, then click **Start study**. The browser cookie identifies the session, so refreshing the page keeps the same assignment. To start another run, close all private windows before opening a new one.
+**IMPORTANT: Render free public links have expired. [Local setup](#run-locally) is required.**
 
 ## Run locally
 
@@ -15,28 +15,62 @@ git clone --branch new-changes --single-branch https://github.com/adas2125/short
 cd short-video-user-study
 ```
 
-From the repository root, use these settings for the shared dummy pilot.
+Run these commands from the repository root with Python 3 and PostgreSQL available. The course server can use the PostgreSQL tools bundled with `Short_form_content_study`.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 
-export DATABASE_URL='postgresql://rq1_study_user:6BnAq7xSwG8PZSZDTeRsqSfK59NIg1L5@dpg-dbf8msg473hc73c8jbo0-a.ohio-postgres.render.com/rq1_study'
-export ADMIN_PASSWORD='password'
+if command -v pg_config >/dev/null 2>&1; then
+  pg_bin="$(pg_config --bindir)"
+else
+  pg_bin="$HOME/Short_form_content_study/.venv/lib/python3.12/site-packages/pixeltable_pgserver/pginstall/bin"
+fi
+study_dir="$(mktemp -d /tmp/short-video-study.XXXXXX)"
+export DATABASE_URL="postgresql://study@/postgres?host=$study_dir&port=55432"
+export ADMIN_PASSWORD='local-test'
 
-flask --app app init-db
-flask --app app run --debug
+"$pg_bin/initdb" -D "$study_dir/data" -U study -A trust --no-locale --encoding=UTF8 &&
+  "$pg_bin/pg_ctl" -D "$study_dir/data" -l "$study_dir/postgres.log" \
+    -o "-h '' -k $study_dir -p 55432" -w start &&
+  flask --app app init-db &&
+  flask --app app run --host 127.0.0.1 --port 5050
 ```
 
 | Page | What to do |
 | --- | --- |
-| [Participant view](http://127.0.0.1:5000/) | Open in a private window for a fresh run. |
-| [Admin summary](http://127.0.0.1:5000/admin/summary) | Sign in as `admin` with password `password`. The page returns JSON. |
+| [Participant view](http://127.0.0.1:5050/) | Open in a private window and click **Start study**. |
+| [Admin summary](http://127.0.0.1:5050/admin/summary) | Sign in as `admin` with password `local-test`. The page returns JSON. |
+
+Refreshing keeps the same assignment. To start a fresh run, close all private windows before opening a new one.
+
+### Read all saved study data
+
+After stopping Flask with `Ctrl+C`, run this in the same terminal while PostgreSQL is still running. It prints every study table and saves the output to a timestamped `.txt` file in the current directory.
+
+```bash
+output_file="study-db-$(date +%Y%m%d-%H%M%S).txt"
+
+"$pg_bin/psql" -X -P pager=off -v ON_ERROR_STOP=1 "$DATABASE_URL" <<'SQL' | tee "$output_file"
+BEGIN READ ONLY;
+\set ECHO queries
+
+SELECT format('SELECT * FROM %I.%I', schemaname, tablename)
+FROM pg_catalog.pg_tables
+WHERE schemaname = 'public'
+ORDER BY tablename
+\gexec
+
+ROLLBACK;
+SQL
+```
+
+When finished, stop the local database with `"$pg_bin/pg_ctl" -D "$study_dir/data" -m fast -w stop`.
 
 ### Reset pilot data
 
-**This clears all sessions, trials, responses, and events in the database selected by `DATABASE_URL`.** If the hosted pilot uses that database, its records are cleared too. Run this from a terminal with the virtual environment active and `DATABASE_URL` set.
+**This clears all sessions, trials, probe responses, playback events, and topic ratings in the database selected by `DATABASE_URL`.** Run this from a terminal with the virtual environment active and `DATABASE_URL` set.
 
 ```bash
 python - <<'PY'
