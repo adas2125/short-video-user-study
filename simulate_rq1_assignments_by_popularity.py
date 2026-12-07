@@ -13,26 +13,22 @@ from urllib.parse import urlsplit
 
 PROJECT = Path(__file__).resolve().parent
 TERMINAL = "terminal_primary"
-STRUCTURES = (TERMINAL, "loops_only", "hybrid_loops_to_terminal")
 PAYOFF_GROUP = {TERMINAL: "T", "loops_only": "L", "hybrid_loops_to_terminal": "L"}
 CLIPS_PER_GROUP = 6
 RQ1_SIZE = 2 * CLIPS_PER_GROUP
 MODES = ("free_swipe", "fixed_probe")
-PAIRS = ("L_L", "T_L", "L_T", "T_T")
-PROBE_STAGES = ("earlier", "later", "single", "missing")
 TIERS = ("Low", "Middle", "High")
-STRATIFIED_METRICS = (
-    [(f"{m}_{s}", f"{m}: {s}") for m in MODES for s in STRUCTURES]
-    + [(f"probe_{s}", f"Probe: {s}") for s in PROBE_STAGES]
-    + [(f"eligible_{p}", f"Eligible: {p.replace('_', ' -> ')}") for p in PAIRS]
-    + [
-        ("eligible_total", "Eligible: all transitions"),
-        ("rq1_clips_not_shown", "Clips never assigned"),
-        ("rq1_clips_with_no_free_swipe", "Clips with no free-swipe assignments"),
-        ("clips_with_both_timings", "Clips assigned both probe timings"),
-        ("clips_with_two_per_timing", "Clips assigned at least twice per timing"),
-    ]
+TRANSITION_COMPARISONS = (
+    ("L -> L vs T -> L", "L_L", "T_L"),
+    ("L -> T vs T -> T", "L_T", "T_T"),
 )
+PROBE_COMPARISONS = (
+    ("L: earlier vs later", "L_earlier", "L_later"),
+    ("T: earlier vs later", "T_earlier", "T_later"),
+    ("Earlier: L vs T", "L_earlier", "T_earlier"),
+    ("Later: L vs T", "L_later", "T_later"),
+)
+FREE_SWIPE_COMPARISONS = (("L vs T", "free_L", "free_T"),)
 
 
 # Feeds with the same gaps between RQ1 clips have the same best orders.
@@ -101,8 +97,6 @@ def probe_options(video):
 
 def load_data():
     """Load RQ1 catalog with derived metadata, RQ2 pairs, and popularity cutoffs."""
-    
-    print(f"[INFO] Loading RQ1 catalog from {PROJECT / 'stimuli_from_catalog.json'} and RQ2 pairs from {PROJECT / 'stimuli_from_rq2.json'}") 
     catalog = json.loads((PROJECT / "stimuli_from_catalog.json").read_text(encoding="utf-8"))["videos"]
     rq2_raw = json.loads((PROJECT / "stimuli_from_rq2.json").read_text(encoding="utf-8"))["videos"]
 
@@ -164,14 +158,11 @@ def make_session(pools, rq2_pairs, rng):
     # Fill the reserved positions with RQ2 trials and the remaining positions with RQ1 trials.
     return [next(rq2_trials) if p in rq2_positions else next(rq1_trials) for p in positions]
 
-def simulate_study(catalog, pools, rq2_pairs, participants, rng):
-    """Simulate one cohort and return its overall and per-tier counts."""
-    # Start a fresh cohort. Clip coverage accumulates across its participants.
-    totals = Counter()
-    counts_by_tier = {tier: Counter() for tier in TIERS}    # setting up counter for each popularity tier
-    clip_counts = defaultdict(Counter)
+def simulate_study(pools, rq2_pairs, participants, rng):
+    """Return trial or pair counts per viewer in each comparison cell."""
+    counts_by_cell = defaultdict(Counter)
 
-    for _ in range(participants):
+    for viewer in range(participants):
         # returns a list of (video, mode) pairs for one simulated session
         session = make_session(pools, rq2_pairs, Random(rng.getrandbits(64)))
         # Keep the probe draws independent of the feed draws.
@@ -180,49 +171,29 @@ def simulate_study(catalog, pools, rq2_pairs, participants, rng):
         previous_group = None
         for video, mode in session:
             if video.get("category") == "RQ2":
-                title, timing, _ = video["id"].rsplit("_", 2)
-                totals[f"rq2_{timing.lower()}"] += 1
-                totals[title, timing] += 1
+                counts_by_cell["RQ2", video["id"]][viewer] += 1
                 previous_group = None  # An RQ2 trial breaks RQ1 adjacency.
                 continue
 
-            counts = counts_by_tier[video["tier"]]  # obtaining the counter for this video's popularity tier
-            clip = clip_counts[video["id"]] # obtaining the counter for this video's ID
-            counts[f"{mode}_{video['payoff_label']}"] += 1  # increment the count for this mode and payoff label
-            clip["shown"] += 1  # increment the count of times this clip was shown
-            clip[mode] += 1  # increment the count for this clip and mode
+            tier = video["tier"]
+            group = video["group"]
 
             if mode == "fixed_probe":
                 options = video["probes"]
-                if not options:
-                    stage = "missing"
-                else:
+                if options:
                     # Single loop checkpoints use no draw. Terminal checkpoints always use a draw.
                     single_loop = len(options) == 1 and video["payoff_label"] != TERMINAL
                     probe = options[0] if single_loop else probe_rng.choice(options)
-                    stage = probe[1] if probe is not None else "missing"    # earlier or later
-                counts[f"probe_{stage}"] += 1
-                clip[stage] += 1    # increment the count for this clip and probe stage
+                    if probe is not None and video["two_timings"] and probe[1] in ("earlier", "later"):
+                        counts_by_cell[tier, f"{group}_{probe[1]}"][viewer] += 1
+            elif mode == "free_swipe":
+                counts_by_cell[tier, f"free_{group}"][viewer] += 1
+                # Only a free-swipe next clip qualifies for the transition analysis.
+                if previous_group is not None:
+                    counts_by_cell[tier, f"{previous_group}_{group}"][viewer] += 1
+            previous_group = group
 
-            # The next clip must be free-swipe for its watch time to be eligible.
-            if previous_group is not None and mode == "free_swipe":
-                pair = f"{previous_group}_{video['group']}"
-                counts[f"eligible_{pair}"] += 1
-                counts["eligible_total"] += 1
-            previous_group = video["group"]
-
-    # Include every catalog clip, even if this cohort never drew it.
-    for video in catalog:
-        counts = counts_by_tier[video["tier"]]
-        clip = clip_counts[video["id"]]
-        counts["rq1_clips_not_shown"] += clip["shown"] == 0
-        counts["rq1_clips_with_no_free_swipe"] += clip["free_swipe"] == 0
-        if video["two_timings"]:
-            per_timing = min(clip["earlier"], clip["later"])
-            counts["clips_with_both_timings"] += per_timing >= 1
-            counts["clips_with_two_per_timing"] += per_timing >= 2
-
-    return totals, counts_by_tier
+    return counts_by_cell
 
 def format_distribution(values):
     """Format a nonempty list of counts as 'mean [5th, 95th percentile]'."""
@@ -236,9 +207,35 @@ def format_distribution(values):
 
     return f"{mean(ordered):.1f} [{pct(0.05):.1f}, {pct(0.95):.1f}]"
 
+def print_comparisons(title, comparisons, results):
+    """Print planned observations and viewer overlap for each comparison."""
+    print(f"\n{title}")
+    print(f"{'Tier':<9}{'Comparison':<24}{'First side':>22}{'Second side':>22}"
+          f"{'Viewers on either':>22}{'Viewers on both':>22}")
+    for tier in TIERS:
+        for label, first, second in comparisons:
+            counts = []
+            for cohort in results:
+                first_side = cohort[tier, first]
+                second_side = cohort[tier, second]
+                
+                # obtaining viewers
+                first_viewers = first_side.keys()
+                second_viewers = second_side.keys()
+
+                counts.append((
+                    sum(first_side.values()),
+                    sum(second_side.values()),
+                    len(first_viewers | second_viewers),    # viewers on either side
+                    len(first_viewers & second_viewers),    # viewers on both sides
+                ))
+            stats = [format_distribution(values) for values in zip(*counts)]
+            print(f"{tier:<9}{label:<24}" + "".join(f"{value:>22}" for value in stats))
+
+
 def run(participants, studies, seed):
-    """Simulate repeated cohorts and print the popularity-stratified summary."""
-    catalog, rq2_pairs, (low_cutoff, middle_cutoff) = load_data()
+    """Simulate repeated cohorts and print RQ1 and RQ2 sample sizes."""
+    catalog, rq2_pairs, _ = load_data()
     pools = defaultdict(list)
     for video in catalog:
         # add each clip to its payoff-group pool for sampling, two keys: T and L
@@ -246,52 +243,29 @@ def run(participants, studies, seed):
 
     rng = Random(seed)
     # for 'studies' repetitions, simulate cohorts of 'participants' participants.
-    results = [simulate_study(catalog, pools, rq2_pairs, participants, rng) for _ in range(studies)]
-    rq2_totals_by_study = [totals for totals, _ in results]
-    tier_totals = {tier: [by_tier[tier] for _, by_tier in results] for tier in TIERS}
+    results = [simulate_study(pools, rq2_pairs, participants, rng) for _ in range(studies)]
 
-    catalog_counts = Counter(v["tier"] for v in catalog)
-    timing_counts = Counter(v["tier"] for v in catalog if v["two_timings"])
     print(f"{studies:,} studies x {participants:,} participants (seed {seed})")
-    print("RQ1 popularity tiers from youtube_likes.csv:")
-    for tier, like_range in zip(TIERS, (
-        f"up to {low_cutoff:,}",
-        f"{low_cutoff + 1:,} to {middle_cutoff:,}",
-        f"{middle_cutoff + 1:,} and above",
-    )):
-        print(f"  {tier}: {like_range} likes, {catalog_counts[tier]} clips "
-              f"({timing_counts[tier]} with two probe timings)")
+    print("Per-study means [5th, 95th percentile] before missing outcomes or exclusions.")
+    print("First and second side count assignments. Viewer columns count distinct viewers.")
 
-    print("\nPer-study assignment counts: mean [5th, 95th percentile]")
-    print("Transition tiers refer to the next clip. Eligible pairs require a free-swipe next clip.")
-    print("Counts assume all assigned trials are reached.")
-    print(f"{'Measure':<47}{'All':>24}" + "".join(f"{tier:>24}" for tier in TIERS))
-    for key, label in STRATIFIED_METRICS:
-        # print(f"key: {key}, label: {label}")
-        columns = [[counts[key] for counts in tier_totals[tier]] for tier in TIERS]
-        # Sum tiers within each cohort before taking percentiles across cohorts.
-        all_tiers = [sum(counts) for counts in zip(*columns)]
-        stats = [format_distribution(counts) for counts in [all_tiers, *columns]]
-        print(f"{label:<47}" + "".join(f"{value:>24}" for value in stats))
-
-    print("\nOther per-study assignment counts:")
-    for key, label in (
-        ("rq2_early", "RQ2 early-payoff clips"),
-        ("rq2_late", "RQ2 late-payoff clips"),
-    ):
-        print(f"  {label}: {format_distribution([counts[key] for counts in rq2_totals_by_study])}")
+    print_comparisons("Transitions (tier of the free-swipe next clip)", TRANSITION_COMPARISONS, results)
+    print_comparisons("Fixed probes (clips with both timings)", PROBE_COMPARISONS, results)
+    print_comparisons("Free swipe", FREE_SWIPE_COMPARISONS, results)
 
     print("\nRQ2 assignments by title (mean per study [5th, 95th percentile])")
     print(f"{'Title':<26}{'Early':>22}{'Late':>22}")
-    for early_version, _ in rq2_pairs:
-        title = early_version["id"].rsplit("_", 2)[0]
-        early = format_distribution([counts[title, "Early"] for counts in rq2_totals_by_study])
-        late = format_distribution([counts[title, "Late"] for counts in rq2_totals_by_study])
+    for early_version, late_version in rq2_pairs:
+        early_id = early_version["id"]
+        late_id = late_version["id"]
+        title = early_id.rsplit("_", 2)[0]
+        early = format_distribution([sum(cohort["RQ2", early_id].values()) for cohort in results])
+        late = format_distribution([sum(cohort["RQ2", late_id].values()) for cohort in results])
         print(f"{title.replace('_', ' '):<26}{early:>22}{late:>22}")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--participants", type=int, default=20, help="participants per study (default: 20)")
+    parser.add_argument("--participants", type=int, default=50, help="participants per study (default: 50)")
     parser.add_argument("--studies", type=int, default=100, help="independent study repetitions (default: 100)")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
